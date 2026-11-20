@@ -1,6 +1,7 @@
 from flask import request, Blueprint
 from app import log, app, data as dl, application as al
 import json, inspect, html, datetime
+from hmac import compare_digest
 from functools import wraps
 from flask_login import login_user, logout_user
 from app.private_access import user_ip_allowed
@@ -69,4 +70,21 @@ hb_timestamp = int(datetime.datetime.now().timestamp())
 def hb():
     ret = {"hb": hb_timestamp}
     return json.dumps(ret)
+
+
+@bp_api.route('/api/sdh_update', methods=['POST'])
+def sdh_update():
+    token = al.sdh_updates.callback_token()
+    supplied_token = request.args.get("sdh_token", "")
+    if not token or not compare_digest(supplied_token.encode(), token.encode()):
+        return {"status": False, "data": "Ongeldig SDH-token"}, 403
+
+    notification = request.get_json(silent=True)
+    try:
+        jobs = al.sdh_updates.notification_jobs(notification)
+    except ValueError as exc:
+        return {"status": False, "data": str(exc)}, 400
+    if jobs:
+        al.sdh_updates.enqueue_notification(jobs)
+    return {"status": True}, 202
 

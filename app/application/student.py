@@ -1,4 +1,5 @@
 import inspect, requests, base64, datetime
+from yarl import URL
 from app.data.student import Student
 from app.data.photo import Photo
 from app.data.models import get_m, add_m, update_m, delete_m, get, add
@@ -9,7 +10,7 @@ from app import MyLogFilter, top_log_handle, app, application as al, data as dl
 log = logging.getLogger(f"{top_log_handle}.{__name__}")
 log.addFilter(MyLogFilter())
 
-def cron_student_load_from_sdh(opaque=None, **kwargs):
+def cron_student_load_from_sdh(opaque=None, identifiers=None, deleted_ids=None, **kwargs):
     log.info(f'{inspect.currentframe().f_code.co_name}, START')
     updated_students = []
     nbr_updated = 0
@@ -18,15 +19,24 @@ def cron_student_load_from_sdh(opaque=None, **kwargs):
     try:
         # check for new, updated or deleted students
         sdh_student_url = app.config["SDH_GET_STUDENT_URL"]
+        if identifiers is None:
+            student_filter = "delete$=$false,leerlingnummer$!$-1"
+        else:
+            student_filter = f"delete$=$false,leerlingnummer$in${'|'.join(sorted(identifiers))}"
+        sdh_student_url = str(URL(sdh_student_url).without_query_params("start", "stop").update_query(filters=student_filter))
         sdh_key = app.config["SDH_GET_API_KEY"]
-        res = requests.get(sdh_student_url, headers={'x-api-key': sdh_key})
+        res = requests.get(sdh_student_url, headers={'x-api-key': sdh_key}, timeout=60)
         if res.status_code == 200:
             sdh_students = res.json()
             if sdh_students['status']:
                 log.info(f'{inspect.currentframe().f_code.co_name}, retrieved {len(sdh_students["data"])} students from SDH')
-                db_students = get_m(Student)
+                student_filters = None if identifiers is None else [("leerlingnummer", "in", identifiers)]
+                db_students = get_m(Student, student_filters)
                 db_leerlingnummer_to_student = {s.leerlingnummer: s for s in db_students}
                 for sdh_student in sdh_students["data"]:
+                    sdh_student["leerlingnummer"] = str(sdh_student["leerlingnummer"]).strip()
+                    if identifiers is not None and sdh_student["leerlingnummer"] not in identifiers:
+                        continue
                     soep_changed = False
                     if sdh_student["leerlingnummer"] in db_leerlingnummer_to_student:
                         # check for changed rfid or classgroup
@@ -72,10 +82,10 @@ def cron_student_load_from_sdh(opaque=None, **kwargs):
                             new_student["soep"] = sdh_student["soep"][:2] + "0" + sdh_student["soep"][2:] + "/00000"
                         new_students.append(new_student)
                         log.info(f'{inspect.currentframe().f_code.co_name}, New student {sdh_student["leerlingnummer"]}')
-                deleted_students = [v for (k, v) in db_leerlingnummer_to_student.items()]
+                deleted_students = [v for k, v in db_leerlingnummer_to_student.items() if identifiers is None or k in deleted_ids]
                 for student in deleted_students:
                     log.info(f'{inspect.currentframe().f_code.co_name}, Delete student {student.leerlingnummer}')
-                deleted_photo_ids = [v.foto_id for (k, v) in db_leerlingnummer_to_student.items()]
+                deleted_photo_ids = [student.foto_id for student in deleted_students]
                 add_m(Student, new_students)
                 update_m(Student, updated_students)
                 delete_m(Student, objs=deleted_students)
@@ -83,12 +93,17 @@ def cron_student_load_from_sdh(opaque=None, **kwargs):
                 log.info(f'{inspect.currentframe().f_code.co_name}, students add {len(new_students)}, update {nbr_updated}, delete {len(deleted_students)}')
             else:
                 log.info(f'{inspect.currentframe().f_code.co_name}, error retrieving students from SDH, {sdh_students["data"]}')
+                if identifiers is not None:
+                    raise RuntimeError("SDH rejected the student update request")
         else:
             log.error(f'{inspect.currentframe().f_code.co_name}: api call to {sdh_student_url} returned {res.status_code}')
+            if identifiers is not None:
+                raise RuntimeError(f"SDH returned HTTP {res.status_code} for students")
 
         # check for all students if their photo is changed (different size)
         sdh_photo_size_url = app.config["SDH_GET_PHOTO_SIZE_URL"]
-        db_students = get_m(Student)
+        student_filters = None if identifiers is None else [("leerlingnummer", "in", identifiers)]
+        db_students = get_m(Student, student_filters)
         photo_ids = [str(s.foto_id) for s in db_students]
         sliced_photo_ids = al.common.slice_list(photo_ids, 200)
         photos_to_check = []
@@ -145,6 +160,8 @@ def cron_student_load_from_sdh(opaque=None, **kwargs):
         log.info(f"{inspect.currentframe().f_code.co_name}, STOP")
     except Exception as e:
         log.error(f'{inspect.currentframe().f_code.co_name}: {e}')
+        if identifiers is not None:
+            raise
         return 0, 0, 0
     return len(new_students), nbr_updated, len(deleted_students)
 
