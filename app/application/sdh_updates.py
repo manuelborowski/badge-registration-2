@@ -46,7 +46,8 @@ def cron_renew_subscription(opaque=None, **kwargs):
     query["sdh_token"] = token
     callback_uri = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
     try:
-        response = requests.post(subscription_url, json={"tag": subscription_tag(), "uri": callback_uri}, timeout=60)
+        response = requests.post(subscription_url, headers={"x-api-key": app.config["SDH_GET_API_KEY"]},
+                                 json={"tag": subscription_tag(), "uri": callback_uri}, timeout=60)
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or not result.get("status"):
