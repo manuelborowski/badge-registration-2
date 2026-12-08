@@ -516,6 +516,7 @@ def registration_export(location_key, start_date, stop_date):
             start_eind_cache = {}
             rows = []
             header = []
+            staff_keys = []
             current_day_month = None
             row_cache = {}
             running_total = {}
@@ -539,24 +540,38 @@ def registration_export(location_key, start_date, stop_date):
                         log.error(f'{inspect.currentframe().f_code.co_name}: error, staff {staff.code} start, einduur not correctly configured')
                         return {"data": f"Fout: staff {staff.code} start, einduur niet correct geconfigureerd"}
                 key = f"{staff.naam} {staff.voornaam} {staff.code}"
-                if key not in header: header.append(key)
+                if key not in staff_keys:
+                    staff_keys.append(key)
+                    header.extend([f"{key} start", f"{key} einde", f"{key} saldo"])
                 weekday = registration.time_in.weekday()
+                if key not in row_cache:
+                    row_cache[key] = {}
+                if "start" not in row_cache[key] or registration.time_in < row_cache[key]["start"]:
+                    row_cache[key]["start"] = registration.time_in
+                if registration.time_out and ("einde" not in row_cache[key] or registration.time_out > row_cache[key]["einde"]):
+                    row_cache[key]["einde"] = registration.time_out
                 if registration.time_out:
                     time_in = registration.time_in.hour * 3600 + registration.time_in.minute * 60 + registration.time_in.second
                     time_out = registration.time_out.hour * 3600 + registration.time_out.minute * 60 + registration.time_out.second
-                    row_cache[key] = start_eind_cache[staff.code][weekday * 2] - time_in + time_out - start_eind_cache[staff.code][weekday * 2 + 1]
+                    saldo = start_eind_cache[staff.code][weekday * 2] - time_in + time_out - start_eind_cache[staff.code][weekday * 2 + 1]
+                    row_cache[key]["saldo"] = row_cache[key].get("saldo", 0) + saldo
                     if key in running_total:
-                        running_total[key] += row_cache[key]
+                        running_total[key] += saldo
                     else:
-                        running_total[key] = row_cache[key]
+                        running_total[key] = saldo
             rows.append({"datum": f"{current_day_month % 100}/{int(current_day_month / 100)}", "staff": row_cache})
             registrations_to_export = []
             for row in rows:
                 line = [row["datum"]]
-                line = __create_line(header, line, row["staff"])
+                for staff in staff_keys:
+                    values = row["staff"].get(staff, {})
+                    line.extend([values.get("start").strftime("%H:%M") if values.get("start") else "", values.get("einde").strftime("%H:%M") if values.get("einde") else ""])
+                    line = __create_line([staff], line, {staff: values["saldo"]} if "saldo" in values else {})
                 registrations_to_export.append(line)
             line = ["totaal"]
-            line = __create_line(header, line, running_total)
+            for staff in staff_keys:
+                line.extend(["", ""])
+                line = __create_line([staff], line, running_total)
             registrations_to_export.append(line)
             header = ["datum"] + header
         else:
@@ -576,7 +591,19 @@ def registration_export(location_key, start_date, stop_date):
             df = pd.DataFrame(registrations_to_export)
         out = io.BytesIO()
         excel_writer = pd.ExcelWriter(out, engine="xlsxwriter")
-        df.to_excel(excel_writer, index=False)
+        if "table" in location and location["table"] == "staff":
+            df.to_excel(excel_writer, index=False, header=False, startrow=2)
+            worksheet = excel_writer.sheets["Sheet1"]
+            worksheet.write(1, 0, "datum")
+            worksheet.merge_range(0, 0, 1, 0, "datum")
+            for staff_index, staff in enumerate(staff_keys):
+                first_col = 1 + staff_index * 3
+                worksheet.merge_range(0, first_col, 0, first_col + 2, staff)
+                worksheet.write(1, first_col, "start")
+                worksheet.write(1, first_col + 1, "einde")
+                worksheet.write(1, first_col + 2, "saldo")
+        else:
+            df.to_excel(excel_writer, index=False)
         excel_writer.close()
         res = make_response(out.getvalue())
         res.headers["Content-Disposition"] = f"attachment; filename=export-{location['locatie']}-{datetime.datetime.now().strftime('%Y-%m-%d-%H-%M')}.xlsx"

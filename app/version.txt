@@ -46,3 +46,4 @@
 0.46: verkoop: it is possible to use sequence_counters
 0.47: add sdh-push functionality, SDH pushes new/deleted/udpated students and staff to badge-registration
 0.48: add x-api-key
+0.49: timeregistration, updated export
